@@ -3688,6 +3688,21 @@ def main():
                 res['Sector Normalized'] = "Sí" if norm_stats.get(res.get('Sector', 'N/A'), 0) > 0 else "No"
                 total_weight = sum(weights.values()) or 1.0
                 weighted_average = sum(norm_scores[k] * weights.get(k, 0) for k in norm_scores) / total_weight
+                principle_inputs = {
+                    'precio_objetivo': {'name': 'P1 Precio objetivo', 'inputs': {'Precio actual': res.get('Price Actual'), 'Precio objetivo medio': res.get('Target Mean Price'), 'Analistas': res.get('Analyst Count')}, 'method': 'Upside = (objetivo − actual) / actual. Puntaje base 50 + upside × 200, ponderado por confianza min(analistas / 10, 1) y limitado a 0–100.'},
+                    'crecimiento': {'name': 'P2 Crecimiento', 'inputs': {'Crecimiento ingresos': res.get('Rev_Growth_YoY'), 'Margen bruto': res.get('Gross_Margin'), 'Margen operativo': res.get('Operating_Margin'), 'Momentum': res.get('Growth_Momentum')}, 'method': 'Parte de 50. Ingresos: >20% +25, >10% +15, >5% +5, negativo −15. Margen bruto >50% +10 o >30% +5; margen operativo >20% +10 o >10% +5; momentum acelerando +5 o desacelerando −5.'},
+                    'tendencia': {'name': 'P3 Tendencia', 'inputs': {'Tendencia SMA 200': res.get('SMA_Trend'), 'ATR / precio': res.get('Volatility_ATR')}, 'method': 'Puntaje base por tendencia: alcista fuerte 95, alcista 80, lateral 50, bajista 30, bajista fuerte 15. ATR >5% resta 5.'},
+                    'consistencia': {'name': 'P4 Consistencia', 'inputs': {'Tasa de beats': res.get('Beat Rate'), 'Consistencia ponderada': res.get('Weighted Consistency'), 'Tendencia de sorpresas': res.get('Surprise Trend'), 'Peor sorpresa': res.get('Worst Miss')}, 'method': 'Parte de 50. Beat rate >85% +25, >70% +15, >50% +5; si no, −10. Consistencia >1 +15, >0.5 +5, negativa −10; mejora +5, deterioro −5; peor sorpresa <−20% resta 10.'},
+                    'valoracion': {'name': 'P5 Valoración', 'inputs': {'PEG': res.get('PEG'), 'P/E forward': res.get('Forward PE'), 'FCF yield': res.get('FCF Yield'), 'Cobertura de intereses': res.get('Interest Coverage'), 'Deuda/EBITDA': res.get('Debt/EBITDA'), 'Crecimiento FCF': res.get('FCF Growth YoY'), 'Umbral FCF sectorial': get_sector_config(res.get('Sector', '')).get('thresholds', {}).get('fcf_yield_min'), 'Umbral deuda sectorial': get_sector_config(res.get('Sector', '')).get('thresholds', {}).get('debt_ebitda_max')}, 'method': 'Parte de 50. PEG <1 +15, <1.5 +5, >2.5 −10; P/E forward <15 +10, >30 −10. FCF yield sobre umbral sectorial +5 o +15 (si lo supera por 2 pp), <1% −10. Cobertura >5 +5, <1 −10; deuda/EBITDA <mitad del máximo sectorial +10, mayor al máximo −15. Crecimiento FCF >20% +10, negativo −5.'},
+                    'soportes': {'name': 'P6 Soportes y resistencias', 'inputs': {'Distancia a soporte/resistencia': [res.get('Dist a Soporte %'), res.get('Dist a Resistencia %')], 'Niveles cercanos': [res.get('Soporte Cercano'), res.get('Resistencia Cercana')], 'Umbral ATR': res.get('ATR Threshold %'), 'Fuerza soporte/resistencia': [res.get('Fuerza Soporte'), res.get('Fuerza Resistencia')], 'Pivotes': [res.get('PivotStrengthSupport'), res.get('PivotStrengthResist')], 'Volumen en niveles': [res.get('VolumeAtSupport'), res.get('VolumeAtResist')], 'Recencia y toques': [res.get('RecencySupport'), res.get('RecencyResist'), res.get('NumTouchesSupport'), res.get('NumTouchesResist')], 'Fibonacci y tendencia': [res.get('FibProximity'), res.get('TrendAlignment')], 'Posición S/R': res.get('Posición S/R')}, 'method': 'Parte de 50. Combina proximidad (zona de influencia de 2×ATR), fuerza, pivotes, volumen, recencia y toques; añade confluencia Fibonacci, tendencia, rompimientos y posición relativa. Bonos y penalizaciones tienen topes.'},
+                    'williams': {'name': 'P7 Williams %R', 'inputs': {'Williams actual/diario/semanal': [res.get('Williams %R (Current)'), res.get('Williams %R (Daily)'), res.get('Williams %R (Weekly)')], 'Divergencia': [res.get('Williams Divergence'), res.get('Williams Div Strength')], 'Señal multi-timeframe': [res.get('Williams Combined Signal'), res.get('Williams Combined Strength')], 'Fuerza señal': res.get('Williams Signal Strength'), 'OBV': res.get('OBV Trend'), 'Alineación tendencia': res.get('TrendAlignment'), 'Williams hace 1 y 2 semanas': [res.get('Williams %R (1w ago)'), res.get('Williams %R (2w ago)')]}, 'method': 'Parte de 50. Williams actual <−90 suma 15, <−80 suma 12, <−70 suma 8; >−10 resta 15, >−20 resta 12, >−30 resta 8. Añade/resta por divergencia (hasta 25), señal combinada (12/20), fuerza de señal (hasta 15), OBV y tendencia (10 cada uno), y momentum semanal (5). Se limita a 0–100.'},
+                    'volumen': {'name': 'P8 Volumen', 'inputs': {'Ratio de volumen': res.get('Volume Ratio'), 'OBV': res.get('OBV Trend'), 'Divergencia precio/volumen': res.get('Price-Volume Div'), 'MFI': res.get('MFI Level')}, 'method': 'Parte de 50. Ratio >2 +10 o >1.5 +5; OBV acumulación +10 o distribución −10; divergencia alcista +10 o bajista −10; MFI sobrevendido +5 o sobrecomprado −5.'},
+                }
+                raw_scores = res.get('_raw_scores', {})
+                principle_details = {
+                    key: {**detail, 'rawScore': round(safe_float(raw_scores.get(key, 50)), 2), 'adjustedScore': round(norm_scores.get(key, 50), 2)}
+                    for key, detail in principle_inputs.items()
+                }
                 res['_score_explanation'] = {
                     'weights': dict(weights),
                     'scores': dict(norm_scores),
@@ -3699,6 +3714,7 @@ def main():
                     'riskReasons': res.get('Cap Reasons', ''),
                     'scoreFinal': final,
                     'sectorNormalized': res['Sector Normalized'] == 'Sí',
+                    'principles': principle_details,
                 }
             except Exception as e:
                 logger.warning(f"{sym}: recompute post-norm falló: {e}")
