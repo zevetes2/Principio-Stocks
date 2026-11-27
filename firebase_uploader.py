@@ -96,6 +96,18 @@ def build_data_quality(all_results: Dict[str, List], idx: int, generated_at: str
         'note': 'Se revisa disponibilidad, placeholders conocidos y rangos básicos. Ceros/neutrales predeterminados son ambiguos; no se guarda proveedor ni fecha por métrica.',
     }
 
+def firestore_safe(value):
+    """Normaliza recursivamente valores NumPy y no finitos antes de subir JSON anidado."""
+    if isinstance(value, dict):
+        return {str(key): firestore_safe(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [firestore_safe(item) for item in value]
+    if hasattr(value, 'item'):
+        value = value.item()
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    return value
+
 def upload_to_firestore(all_results: Dict[str, List], symbols: List[str], version: str = '6.3'):
     """
     Sube los datos de los 8 principios a Firestore PRESERVANDO tickers no actualizados.
@@ -258,7 +270,7 @@ def upload_to_firestore(all_results: Dict[str, List], symbols: List[str], versio
             'nombre': sym_upper,
             'alertas': str(get_val(all_results.get('Alertas', []), i, '')),
             'dataQuality': build_data_quality(all_results, i, now_str),
-            'scoreExplanation': get_val(all_results.get('_Score Explanation', []), i, None),
+            'scoreExplanation': firestore_safe(get_val(all_results.get('_Score Explanation', []), i, None)),
         }
 
         # Campos FMP: solo actualizar si vienen con valor real; si no, preservar el anterior
