@@ -3613,6 +3613,8 @@ def main():
                 logger.error(f"Error filtrando cartera: {e}")
 
         all_results = {key: [] for key in ranges.keys()}
+        # Datos auxiliares de Firebase, no asociados a columnas de Google Sheets.
+        all_results['_Score Explanation'] = []
 
         ticker_results = {}
         # ─── LEER Cartera por TICKER (no por índice) para evitar desfase ───
@@ -3684,6 +3686,20 @@ def main():
                 res['Grade']            = grade
                 res['Score_Dispersion'] = disp
                 res['Sector Normalized'] = "Sí" if norm_stats.get(res.get('Sector', 'N/A'), 0) > 0 else "No"
+                total_weight = sum(weights.values()) or 1.0
+                weighted_average = sum(norm_scores[k] * weights.get(k, 0) for k in norm_scores) / total_weight
+                res['_score_explanation'] = {
+                    'weights': dict(weights),
+                    'scores': dict(norm_scores),
+                    'contributions': {k: round(norm_scores[k] * weights.get(k, 0) / total_weight, 2) for k in norm_scores},
+                    'weightedAverage': round(weighted_average, 2),
+                    'dispersionPenalty': round(disp, 2),
+                    'scoreAfterDispersion': round(weighted_average - disp, 2),
+                    'riskCap': risk_cap,
+                    'riskReasons': res.get('Cap Reasons', ''),
+                    'scoreFinal': final,
+                    'sectorNormalized': res['Sector Normalized'] == 'Sí',
+                }
             except Exception as e:
                 logger.warning(f"{sym}: recompute post-norm falló: {e}")
 
@@ -3703,6 +3719,7 @@ def main():
 
             for key in ranges.keys():
                 all_results[key].append([sanitize_for_sheets(results.get(key, defaults.get(key)))])
+            all_results['_Score Explanation'].append([results.get('_score_explanation')])
 
         write_to_sheets(worksheet, all_results, symbols)
 
