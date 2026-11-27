@@ -1,4 +1,5 @@
 import logging
+import math
 import firebase_admin
 from firebase_admin import credentials, firestore
 from datetime import datetime
@@ -36,6 +37,64 @@ def get_val(arr, idx, default=None):
         return default if v is None or v == '' or v == 'N/A' else v
     except (IndexError, TypeError):
         return default
+
+
+# Inputs that materially feed the eight scores. Numeric zeroes (and known
+# neutral placeholders) are marked ambiguous because this pipeline currently
+# cannot distinguish a real zero from a default inserted after a failed fetch.
+QUALITY_INPUTS = {
+    'P1': [('Precio actual', 'Price Actual', 0), ('Precio objetivo', 'Target Mean Price', None), ('Analistas', 'Analyst Count', 0)],
+    'P2': [('Crecimiento ingresos', 'Rev_Growth_YoY', 0), ('Margen bruto', 'Gross_Margin', 0), ('Margen operativo', 'Operating_Margin', 0), ('Momentum', 'Growth_Momentum', 'ESTABLE')],
+    'P3': [('SMA 200', 'SMA_200', None), ('Tendencia SMA', 'SMA_Trend', 'N/A'), ('ATR', 'Volatility_ATR', 0)],
+    'P4': [('Tasa de beats', 'Beat Rate', 0), ('Consistencia ponderada', 'Weighted Consistency', None), ('Tendencia de sorpresas', 'Surprise Trend', 'N/A'), ('Peor sorpresa', 'Worst Miss', 0)],
+    'P5': [('PEG', 'PEG', 'N/A'), ('P/E forward', 'Forward PE', 'N/A'), ('FCF yield', 'FCF Yield', 0), ('Cobertura de intereses', 'Interest Coverage', 0), ('Deuda/EBITDA', 'Debt/EBITDA', 'N/A'), ('Crecimiento FCF', 'FCF Growth YoY', 0)],
+    'P6': [('Posición S/R', 'Posición S/R', 'N/A'), ('Distancia a soporte', 'Dist a Soporte %', 0), ('Distancia a resistencia', 'Dist a Resistencia %', 0)],
+    'P7': [('Williams %R actual', 'Williams %R (Current)', 0), ('Williams %R diario', 'Williams %R (Daily)', 0), ('Williams %R semanal', 'Williams %R (Weekly)', 0), ('Señal combinada', 'Williams Combined Signal', 'NEUTRAL')],
+    'P8': [('Ratio de volumen', 'Volume Ratio', 1), ('Tendencia OBV', 'OBV Trend', 'N/A'), ('Divergencia precio/volumen', 'Price-Volume Div', 'N/A'), ('Nivel MFI', 'MFI Level', 'N/A')],
+}
+
+def build_data_quality(all_results: Dict[str, List], idx: int, generated_at: str) -> dict:
+    principles = {}
+    totals = {'present': 0, 'ambiguous': 0, 'unavailable': 0, 'invalid': 0}
+    for principle, metrics in QUALITY_INPUTS.items():
+        statuses = {}
+        counts = {'present': 0, 'ambiguous': 0, 'unavailable': 0, 'invalid': 0}
+        for label, key, fallback in metrics:
+            value = get_val(all_results.get(key, []), idx, None)
+            if value is None or (isinstance(value, str) and value.strip().upper() in ('', 'N/A', 'NONE', 'NAN')):
+                status = 'unavailable'
+            elif isinstance(fallback, str):
+                status = 'ambiguous' if str(value).strip().upper() == fallback.upper() else 'present'
+            else:
+                numeric = safe_float_val(value, float('nan'))
+                if not math.isfinite(numeric):
+                    status = 'invalid'
+                elif key in ('Price Actual', 'Target Mean Price', 'SMA_200') and numeric <= 0:
+                    status = 'invalid'
+                elif key in ('Analyst Count', 'Volatility_ATR', 'Volume Ratio') and numeric < 0:
+                    status = 'invalid'
+                elif key == 'Beat Rate' and not 0 <= numeric <= 1:
+                    status = 'invalid'
+                elif key.startswith('Williams %R') and not -100 <= numeric <= 0:
+                    status = 'invalid'
+                elif fallback == 0 and numeric == 0:
+                    status = 'unavailable' if label in ('Precio actual', 'Precio objetivo', 'Analistas', 'SMA 200') else 'ambiguous'
+                elif fallback == 1 and numeric == 1:
+                    status = 'ambiguous'
+                else:
+                    status = 'present'
+            statuses[label] = {'status': status, 'value': value}
+            counts[status] += 1
+            totals[status] += 1
+        principles[principle] = {'metrics': statuses, **counts, 'total': len(metrics)}
+    return {
+        'principles': principles,
+        'summary': {**totals, 'total': sum(totals.values())},
+        'generatedAt': generated_at,
+        'metricSourceDatesTracked': False,
+        'metricProvidersTracked': False,
+        'note': 'Se revisa disponibilidad, placeholders conocidos y rangos básicos. Ceros/neutrales predeterminados son ambiguos; no se guarda proveedor ni fecha por métrica.',
+    }
 
 def upload_to_firestore(all_results: Dict[str, List], symbols: List[str], version: str = '6.3'):
     """
@@ -198,6 +257,8 @@ def upload_to_firestore(all_results: Dict[str, List], symbols: List[str], versio
             'scoreDispersion': safe_float_val(get_val(all_results.get('Score_Dispersion', []), i, 0), 0),
             'nombre': sym_upper,
             'alertas': str(get_val(all_results.get('Alertas', []), i, '')),
+            'dataQuality': build_data_quality(all_results, i, now_str),
+            'scoreExplanation': get_val(all_results.get('_Score Explanation', []), i, None),
         }
 
         # Campos FMP: solo actualizar si vienen con valor real; si no, preservar el anterior
