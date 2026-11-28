@@ -131,6 +131,21 @@ def upload_to_firestore(all_results: Dict[str, List], symbols: List[str], versio
                 tickers_list = data.get('tickers', [])
                 existing_tickers_by_p[p_key] = {t['ticker'] for t in tickers_list if 'ticker' in t}
                 existing_data_by_p[p_key] = {t['ticker']: t for t in tickers_list if 'ticker' in t}
+                # P1 guarda las explicaciones y calidad en documentos aparte para
+                # mantenerse por debajo del límite de 1 MiB de Firestore.
+                if p_key == 'P1':
+                    for diagnostic_id in data.get('diagnosticShards', []):
+                        diagnostic_doc = db.collection('portafolio').document(diagnostic_id).get()
+                        if not diagnostic_doc.exists:
+                            continue
+                        for diagnostic in diagnostic_doc.to_dict().get('tickers', []):
+                            ticker = diagnostic.get('ticker')
+                            if ticker in existing_data_by_p[p_key]:
+                                existing_data_by_p[p_key][ticker].update({
+                                    key: diagnostic.get(key)
+                                    for key in ('dataQuality', 'scoreExplanation')
+                                    if key in diagnostic
+                                })
                 logger.info(f"📖 {p_key}: {len(tickers_list)} tickers existentes cargados")
             else:
                 existing_tickers_by_p[p_key] = set()
@@ -492,6 +507,29 @@ def upload_to_firestore(all_results: Dict[str, List], symbols: List[str], versio
 
     # 4. Subir a Firestore
     batch = db.batch()
+
+    # Mantener el documento principal P1 ligero: los diagnósticos detallados
+    # se guardan en bloques pequeños y se enlazan desde P1.
+    p1_tickers = list(merged_by_principio['P1'].values())
+    diagnostic_tickers = []
+    for ticker_data in p1_tickers:
+        quality = ticker_data.pop('dataQuality', None)
+        explanation = ticker_data.pop('scoreExplanation', None)
+        if quality is not None or explanation is not None:
+            diagnostic_tickers.append({
+                'ticker': ticker_data.get('ticker'),
+                'dataQuality': quality,
+                'scoreExplanation': explanation,
+            })
+    diagnostic_shards = []
+    shard_size = 30
+    for start in range(0, len(diagnostic_tickers), shard_size):
+        shard_id = f"P1_diag_{start // shard_size:03d}"
+        diagnostic_shards.append(shard_id)
+        batch.set(db.collection('portafolio').document(shard_id), {
+            'tickers': firestore_safe(diagnostic_tickers[start:start + shard_size]),
+            'updatedAt': now_str,
+        }, merge=True)
     
     for p_num in range(1, 9):
         p_key = f'P{p_num}'
@@ -502,6 +540,7 @@ def upload_to_firestore(all_results: Dict[str, List], symbols: List[str], versio
             'tickers': tickers_list,
             'count': len(tickers_list),
             'updatedAt': now_str,
+            **({'diagnosticShards': diagnostic_shards} if p_key == 'P1' else {}),
         }, merge=True)
         
         logger.info(f"📤 {p_key}: {len(tickers_list)} tickers totales ({len(batch_symbols)} actualizados + {len(tickers_list) - len(batch_symbols)} preservados)")
