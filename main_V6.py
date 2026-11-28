@@ -1194,62 +1194,56 @@ def score_valoracion(peg: float, forward_pe: float, fcf_yield: float, interest_c
     elif fcf_growth and fcf_growth < 0: score -= 5
     return max(0, min(100, score))
 
-def score_soportes_pro(dist_support, dist_resistance, posicion_sr, 
-                       fuerza_soporte=0, fuerza_resistencia=0, 
+def score_soportes_pro(dist_support, dist_resistance,
                        atr_threshold=0.02,
                        nearest_support=0,
                        nearest_resistance=0,
                        pivot_strength_support=0,
                        pivot_strength_resist=0,
-                       volume_at_support=0,
-                       volume_at_resist=0,
                        recency_support=999,
                        recency_resist=999,
                        num_touches_support=0,
                        num_touches_resist=0,
-                       fib_proximity=1.0,
-                       trend_alignment=0) -> float:
+                       fib_proximity=1.0) -> float:
     """
     Scoring avanzado de Soportes/Resistencias que refleja:
     - Peso temporal (decaimiento exponencial en calc_levels_pro)
-    - Volumen histórico en el nivel (más volumen = más testeado/fuerte)
     - Pivotes locales confirmados (find_peaks de scipy)
     - Recencia del último toque (más reciente = más relevante)
     - Número de toques históricos (más toques = nivel más respetado)
     - Proximidad a niveles Fibonacci clave
-    - Alineación con tendencia de SMA 200
-    - Fuerza de clustering ponderado (volumen + tiempo)
+    - Fuerza estructural del nivel (pivote, recencia y número de toques)
+
+    Tendencia general y volumen reciente se excluyen del score aquí: los puntúan
+    P3 y P8. Se mantienen en results para diagnóstico.
     """
     score = 50.0
     
     # Normalizar inputs
     dist_support = safe_float(dist_support, 1.0)
     dist_resistance = safe_float(dist_resistance, 1.0)
-    fuerza_soporte = safe_float(fuerza_soporte, 0)
-    fuerza_resistencia = safe_float(fuerza_resistencia, 0)
     atr_threshold = safe_float(atr_threshold, 0.02)
     nearest_support = safe_float(nearest_support, 0)
     nearest_resistance = safe_float(nearest_resistance, 0)
     pivot_strength_support = safe_float(pivot_strength_support, 0)
     pivot_strength_resist = safe_float(pivot_strength_resist, 0)
-    volume_at_support = safe_float(volume_at_support, 0)
-    volume_at_resist = safe_float(volume_at_resist, 0)
     recency_support = safe_float(recency_support, 999)
     recency_resist = safe_float(recency_resist, 999)
     num_touches_support = safe_float(num_touches_support, 0)
     num_touches_resist = safe_float(num_touches_resist, 0)
     fib_proximity = safe_float(fib_proximity, 1.0)
-    trend_alignment = safe_float(trend_alignment, 0)
     
-    # Zona de influencia: 2x ATR (donde el nivel es "relevante")
+    # El umbral recibido es 1.5x ATR; la zona de puntuación es 2x ese umbral.
+    # Equivale a 3x ATR y escala el nivel según la volatilidad del ticker.
     influence_zone = atr_threshold * 2
     
     # ============================================================
     # 1. SOPORTE — Oportunidad de compra
     # ============================================================
     if dist_support < influence_zone and nearest_support > 0:
-        # Base: cercanía × fuerza del clustering
-        base_opportunity = (1 - dist_support / influence_zone) * (fuerza_soporte / 100)
+        # Distancia aporta proximidad una sola vez; pivote, recencia y toques
+        # añaden confirmación estructural independiente.
+        base_opportunity = max(0.0, 1 - dist_support / influence_zone)
         
         # Multiplicador de pivote: un mínimo local confirmado vale 1.5x
         pivot_multiplier = 1.0
@@ -1259,15 +1253,6 @@ def score_soportes_pro(dist_support, dist_resistance, posicion_sr,
             pivot_multiplier = 1.5  # Pivote fuerte
         elif pivot_strength_support > 30:
             pivot_multiplier = 1.2  # Pivote moderado
-            
-        # Multiplicador de volumen: mucho volumen en el nivel = más testeado
-        volume_multiplier = 1.0
-        if volume_at_support > 2.5:
-            volume_multiplier = 1.4  # Volumen extremo
-        elif volume_at_support > 1.5:
-            volume_multiplier = 1.2  # Volumen alto
-        elif volume_at_support > 0.8:
-            volume_multiplier = 1.05  # Volumen normal+
             
         # Bonus por recencia (toque en últimos 30 días)
         recency_bonus = 0
@@ -1288,7 +1273,7 @@ def score_soportes_pro(dist_support, dist_resistance, posicion_sr,
             touches_bonus = 1
             
         # Calcular bonus total de soporte
-        support_bonus = base_opportunity * 25 * pivot_multiplier * volume_multiplier
+        support_bonus = base_opportunity * 25 * pivot_multiplier
         support_bonus += recency_bonus + touches_bonus
         
         score += min(support_bonus, 35)  # Cap a +35 para evitar sobrepeso
@@ -1297,8 +1282,7 @@ def score_soportes_pro(dist_support, dist_resistance, posicion_sr,
     # 2. RESISTENCIA — Riesgo de venta
     # ============================================================
     if dist_resistance < influence_zone and nearest_resistance > 0:
-        # Base: cercanía × fuerza del clustering
-        base_risk = (1 - dist_resistance / influence_zone) * (fuerza_resistencia / 100)
+        base_risk = max(0.0, 1 - dist_resistance / influence_zone)
         
         # Multiplicador de pivote
         pivot_multiplier = 1.0
@@ -1308,15 +1292,6 @@ def score_soportes_pro(dist_support, dist_resistance, posicion_sr,
             pivot_multiplier = 1.5
         elif pivot_strength_resist > 30:
             pivot_multiplier = 1.2
-            
-        # Multiplicador de volumen
-        volume_multiplier = 1.0
-        if volume_at_resist > 2.5:
-            volume_multiplier = 1.4
-        elif volume_at_resist > 1.5:
-            volume_multiplier = 1.2
-        elif volume_at_resist > 0.8:
-            volume_multiplier = 1.05
             
         # Penalidad por recencia
         recency_penalty = 0
@@ -1337,7 +1312,7 @@ def score_soportes_pro(dist_support, dist_resistance, posicion_sr,
             touches_penalty = 1
             
         # Calcular penalidad total de resistencia
-        resist_penalty = base_risk * 20 * pivot_multiplier * volume_multiplier
+        resist_penalty = base_risk * 20 * pivot_multiplier
         resist_penalty += recency_penalty + touches_penalty
         
         score -= min(resist_penalty, 30)  # Cap a -30, resistencia pesa menos que soporte
@@ -1360,79 +1335,22 @@ def score_soportes_pro(dist_support, dist_resistance, posicion_sr,
             
         score += fib_bonus
         
-    # ============================================================
-    # 4. ALINEACIÓN CON TENDENCIA — Contexto de mercado
-    # ============================================================
-    # En tendencia alcista, soporte fuerte = doble confirmación alcista
-    # En tendencia bajista, resistencia fuerte = confirmación bajista
-    
-    if trend_alignment > 0.3:  # Tendencia alcista
-        if dist_support < atr_threshold and fuerza_soporte > 50:
-            score += 5  # Comprar en soporte con tendencia alcista = alta probabilidad
-        if dist_resistance < atr_threshold and "Rompimiento" in str(posicion_sr):
-            score += 8  # Breakout de resistencia en tendencia alcista = muy bullish
-            
-    elif trend_alignment < -0.3:  # Tendencia bajista
-        if dist_resistance < atr_threshold and fuerza_resistencia > 50:
-            score -= 5  # Vender en resistencia con tendencia bajista = alta probabilidad
-        if dist_support < atr_threshold and "Rompimiento" in str(posicion_sr):
-            score -= 8  # Breakdown de soporte en tendencia bajista = muy bearish
-            
-    # ============================================================
-    # 5. RANGO COMPRIMIDO — Volatilidad expansion incoming
-    # ============================================================
-    if "Rango comprimido" in str(posicion_sr):
-        # No es ni bueno ni malo per se — es preparación para movimiento grande
-        # Pero el lado correcto del rango importa
-        if dist_support < dist_resistance:
-            score += 3  # Más cerca de soporte = sesgo alcista en breakout
-        else:
-            score -= 3  # Más cerca de resistencia = sesgo bajista en breakdown
-            
-    # ============================================================
-    # 6. ROMPIENTOS — Cambios de estructura
-    # ============================================================
-    if "Rompimiento al alza" in str(posicion_sr):
-        # Breakout alcista: depende de volumen y tendencia
-        breakout_bonus = 15
-        if trend_alignment > 0:
-            breakout_bonus += 8  # Breakout con tendencia = muy fuerte
-        if volume_at_support > 1.5 or volume_at_resist > 1.5:
-            breakout_bonus += 5  # Breakout con volumen = confirmado
-        score += breakout_bonus
-        
-    elif "Rompimiento bajista" in str(posicion_sr):
-        breakdown_penalty = 15
-        if trend_alignment < 0:
-            breakdown_penalty += 8
-        if volume_at_support > 1.5 or volume_at_resist > 1.5:
-            breakdown_penalty += 5
-        score -= breakdown_penalty
-        
-    # ============================================================
-    # 7. AJUSTE POR POSICIÓN RELATIVA EN EL RANGO
-    # ============================================================
-    # Si está en el 20% inferior del rango 200d = más cerca de soporte histórico
-    # Si está en el 80% superior = más cerca de resistencia histórica
-    if "Más cerca de soporte" in str(posicion_sr):
-        score += 2
-    elif "Más cerca de resistencia" in str(posicion_sr):
-        score -= 2
-        
+    # Los rompimientos, el lado del rango y la confirmación tendencial se
+    # reservan para P3; la actividad de volumen se puntúa en P8.
     return max(0, min(100, score))
 
 
-def score_williams_pro(wr_current, wr_daily, wr_1w, wr_2w,
-                       signal_strength, divergence_signal, divergence_strength,
-                       combined_signal, combined_strength,
-                       volume_ratio, obv_trend, trend_alignment) -> float:
+def score_williams_pro(wr_current, wr_1w, wr_2w,
+                       divergence_signal, divergence_strength,
+                       combined_signal) -> float:
     """
     Score P7 mejorado que integra:
     - Williams %R adaptativo (no fijo 14 semanas)
     - Divergencias precio-Williams
     - Múltiples timeframes coordinados
-    - Fuerza de señal con volumen
-    - Contexto de tendencia y OBV
+    - Solo señales propias del oscilador: Williams, divergencias y temporalidades
+
+    Volumen/OBV y tendencia se excluyen para evitar repetir P8 y P3.
     """
     score = 50.0
     
@@ -1461,27 +1379,7 @@ def score_williams_pro(wr_current, wr_daily, wr_1w, wr_2w,
     elif "BAJISTA" in str(combined_signal):
         score -= 12
     
-    # 4. Fuerza de señal con volumen (0-15 puntos)
-    signal_strength = safe_float(signal_strength, 0)
-    if wr_current < -60:  # Solo en sobreventa
-        score += min(15, signal_strength / 7)
-    elif wr_current > -40:  # Solo en sobrecompra
-        score -= min(15, signal_strength / 7)
-    
-    # 5. Confirmación con OBV (0-10 puntos)
-    if obv_trend == "ACUMULACIÓN" and wr_current < -60:
-        score += 10
-    elif obv_trend == "DISTRIBUCIÓN" and wr_current > -40:
-        score -= 10
-    
-    # 6. Contexto de tendencia (0-10 puntos)
-    trend_alignment = safe_float(trend_alignment, 0)
-    if trend_alignment > 0.3 and wr_current < -60:
-        score += 10  # Pullback en tendencia alcista = oportunidad
-    elif trend_alignment < -0.3 and wr_current > -40:
-        score -= 10  # Rebote en tendencia bajista = trampa
-    
-    # 7. Momentum del Williams (cambio reciente)
+    # 4. Momentum del Williams (cambio reciente)
     wr_1w = safe_float(wr_1w)
     wr_2w = safe_float(wr_2w)
     if wr_1w < -80 and wr_current > wr_1w + 5:
@@ -2907,22 +2805,14 @@ def process_ticker(symbol: str) -> Tuple[str, Dict[str, Any], List[str]]:
             support_strength = 0
             resistance_strength = 0
             
-            # Fuerza basada en proximidad + volumen + recencia
+    # Fuerza descriptiva de proximidad del nivel. El volumen y la recencia se
+    # conservan como datos; P6 incorpora recencia una sola vez y P8 puntúa volumen.
             if dist_to_support < proximity_threshold:
                 base = min(100, (proximity_threshold - dist_to_support) / proximity_threshold * 100)
-                # Ajustar por volumen y recencia
-                if volume_at_support > 1.5:
-                    base *= 1.2
-                if recency_support < 20:
-                    base *= 1.1
                 support_strength = min(100, base)
                 
             if dist_to_resistance < proximity_threshold:
                 base = min(100, (proximity_threshold - dist_to_resistance) / proximity_threshold * 100)
-                if volume_at_resist > 1.5:
-                    base *= 1.2
-                if recency_resist < 20:
-                    base *= 1.1
                 resistance_strength = min(100, base)
 
             # Clasificación mejorada
@@ -3302,34 +3192,22 @@ def process_ticker(symbol: str) -> Tuple[str, Dict[str, Any], List[str]]:
         scores['soportes'] = score_soportes_pro(
             results['Dist a Soporte %'],
             results['Dist a Resistencia %'],
-            results['Posición S/R'],
-            results.get('Fuerza Soporte', 0),
-            results.get('Fuerza Resistencia', 0),
-            results.get('ATR Threshold %', 0.02),
+            atr_threshold=results.get('ATR Threshold %', 0.02),
             pivot_strength_support=results.get('PivotStrengthSupport', 0),
             pivot_strength_resist=results.get('PivotStrengthResist', 0),
-            volume_at_support=results.get('VolumeAtSupport', 0),
-            volume_at_resist=results.get('VolumeAtResist', 0),
             recency_support=results.get('RecencySupport', 999),
             recency_resist=results.get('RecencyResist', 999),
             num_touches_support=results.get('NumTouchesSupport', 0),
             num_touches_resist=results.get('NumTouchesResist', 0),
-            fib_proximity=results.get('FibProximity', 1.0),
-            trend_alignment=results.get('TrendAlignment', 0)
+            fib_proximity=results.get('FibProximity', 1.0)
         )
         scores['williams'] = score_williams_pro(
             results.get('Williams %R (Current)', 0),
-            results.get('Williams %R (Daily)', 0),
             results.get('Williams %R (1w ago)', 0),
             results.get('Williams %R (2w ago)', 0),
-            results.get('Williams Signal Strength', 0),
             results.get('Williams Divergence', 'NEUTRAL'),
             results.get('Williams Div Strength', 0),
-            results.get('Williams Combined Signal', 'NEUTRAL'),
-            results.get('Williams Combined Strength', 0),
-            results.get('Volume Ratio', 1.0),
-            results.get('OBV Trend', 'NEUTRAL'),
-            results.get('TrendAlignment', 0)
+            results.get('Williams Combined Signal', 'NEUTRAL')
         )
         scores['volumen'] = score_volumen(
             results['Volume Ratio'], results['OBV Trend'],
@@ -3694,8 +3572,8 @@ def main():
                     'tendencia': {'name': 'P3 Tendencia', 'inputs': {'Tendencia SMA 200': res.get('SMA_Trend'), 'ATR / precio': res.get('Volatility_ATR')}, 'method': 'Puntaje base por tendencia: alcista fuerte 95, alcista 80, lateral 50, bajista 30, bajista fuerte 15. ATR >5% resta 5.'},
                     'consistencia': {'name': 'P4 Consistencia', 'inputs': {'Tasa de beats': res.get('Beat Rate'), 'Consistencia ponderada': res.get('Weighted Consistency'), 'Tendencia de sorpresas': res.get('Surprise Trend'), 'Peor sorpresa': res.get('Worst Miss')}, 'method': 'Parte de 50. Beat rate >85% +25, >70% +15, >50% +5; si no, −10. Consistencia >1 +15, >0.5 +5, negativa −10; mejora +5, deterioro −5; peor sorpresa <−20% resta 10.'},
                     'valoracion': {'name': 'P5 Valoración', 'inputs': {'PEG': res.get('PEG'), 'P/E forward': res.get('Forward PE'), 'FCF yield': res.get('FCF Yield'), 'Cobertura de intereses': res.get('Interest Coverage'), 'Deuda/EBITDA': res.get('Debt/EBITDA'), 'Crecimiento FCF': res.get('FCF Growth YoY'), 'Umbral FCF sectorial': get_sector_config(res.get('Sector', '')).get('thresholds', {}).get('fcf_yield_min'), 'Umbral deuda sectorial': get_sector_config(res.get('Sector', '')).get('thresholds', {}).get('debt_ebitda_max')}, 'method': 'Parte de 50. PEG <1 +15, <1.5 +5, >2.5 −10; P/E forward <15 +10, >30 −10. FCF yield sobre umbral sectorial +5 o +15 (si lo supera por 2 pp), <1% −10. Cobertura >5 +5, <1 −10; deuda/EBITDA <mitad del máximo sectorial +10, mayor al máximo −15. Crecimiento FCF >20% +10, negativo −5.'},
-                    'soportes': {'name': 'P6 Soportes y resistencias', 'inputs': {'Distancia a soporte/resistencia': [res.get('Dist a Soporte %'), res.get('Dist a Resistencia %')], 'Niveles cercanos': [res.get('Soporte Cercano'), res.get('Resistencia Cercana')], 'Umbral ATR': res.get('ATR Threshold %'), 'Fuerza soporte/resistencia': [res.get('Fuerza Soporte'), res.get('Fuerza Resistencia')], 'Pivotes': [res.get('PivotStrengthSupport'), res.get('PivotStrengthResist')], 'Volumen en niveles': [res.get('VolumeAtSupport'), res.get('VolumeAtResist')], 'Recencia y toques': [res.get('RecencySupport'), res.get('RecencyResist'), res.get('NumTouchesSupport'), res.get('NumTouchesResist')], 'Fibonacci y tendencia': [res.get('FibProximity'), res.get('TrendAlignment')], 'Posición S/R': res.get('Posición S/R')}, 'method': 'Parte de 50. Combina proximidad (zona de influencia de 2×ATR), fuerza, pivotes, volumen, recencia y toques; añade confluencia Fibonacci, tendencia, rompimientos y posición relativa. Bonos y penalizaciones tienen topes.'},
-                    'williams': {'name': 'P7 Williams %R', 'inputs': {'Williams actual/diario/semanal': [res.get('Williams %R (Current)'), res.get('Williams %R (Daily)'), res.get('Williams %R (Weekly)')], 'Divergencia': [res.get('Williams Divergence'), res.get('Williams Div Strength')], 'Señal multi-timeframe': [res.get('Williams Combined Signal'), res.get('Williams Combined Strength')], 'Fuerza señal': res.get('Williams Signal Strength'), 'OBV': res.get('OBV Trend'), 'Alineación tendencia': res.get('TrendAlignment'), 'Williams hace 1 y 2 semanas': [res.get('Williams %R (1w ago)'), res.get('Williams %R (2w ago)')]}, 'method': 'Parte de 50. Williams actual <−90 suma 15, <−80 suma 12, <−70 suma 8; >−10 resta 15, >−20 resta 12, >−30 resta 8. Añade/resta por divergencia (hasta 25), señal combinada (12/20), fuerza de señal (hasta 15), OBV y tendencia (10 cada uno), y momentum semanal (5). Se limita a 0–100.'},
+                    'soportes': {'name': 'P6 Soportes y resistencias', 'inputs': {'Distancia a soporte/resistencia': [res.get('Dist a Soporte %'), res.get('Dist a Resistencia %')], 'Niveles cercanos': [res.get('Soporte Cercano'), res.get('Resistencia Cercana')], 'Umbral ATR (1.5×ATR)': res.get('ATR Threshold %'), 'Pivotes': [res.get('PivotStrengthSupport'), res.get('PivotStrengthResist')], 'Recencia y toques': [res.get('RecencySupport'), res.get('RecencyResist'), res.get('NumTouchesSupport'), res.get('NumTouchesResist')], 'Fibonacci': res.get('FibProximity'), 'Diagnóstico no puntuado (volumen/tendencia)': [res.get('VolumeAtSupport'), res.get('VolumeAtResist'), res.get('TrendAlignment')]}, 'method': 'Parte de 50. Puntúa la proximidad una sola vez dentro de 2×umbral ATR (el umbral es 1.5×ATR), modifica por fuerza de pivote, recencia/toques y Fibonacci; topa el bonus de soporte en +35 y la penalización de resistencia en −30. Excluye confirmación general de tendencia y volumen, que se puntúan en P3/P8.'},
+                    'williams': {'name': 'P7 Williams %R', 'inputs': {'Williams actual/diario/semanal': [res.get('Williams %R (Current)'), res.get('Williams %R (Daily)'), res.get('Williams %R (Weekly)')], 'Divergencia Williams/precio': [res.get('Williams Divergence'), res.get('Williams Div Strength')], 'Señal multi-timeframe Williams': [res.get('Williams Combined Signal'), res.get('Williams Combined Strength')], 'Williams hace 1 y 2 semanas': [res.get('Williams %R (1w ago)'), res.get('Williams %R (2w ago)')], 'Diagnóstico no puntuado (volumen/tendencia)': [res.get('Williams Signal Strength'), res.get('OBV Trend'), res.get('TrendAlignment')]}, 'method': 'Parte de 50. Williams actual <−90 suma 15, <−80 suma 12, <−70 suma 8; >−10 resta 15, >−20 resta 12, >−30 resta 8. Añade/resta por divergencia (hasta 25), señal combinada (12/20) y momentum semanal (5), con límite 0–100. La fuerza de señal con volumen, OBV y tendencia se conserva como diagnóstico pero no modifica P7; esos factores pertenecen a P8/P3.'},
                     'volumen': {'name': 'P8 Volumen', 'inputs': {'Ratio de volumen': res.get('Volume Ratio'), 'OBV': res.get('OBV Trend'), 'Divergencia precio/volumen': res.get('Price-Volume Div'), 'MFI': res.get('MFI Level')}, 'method': 'Parte de 50. Ratio >2 +10 o >1.5 +5; OBV acumulación +10 o distribución −10; divergencia alcista +10 o bajista −10; MFI sobrevendido +5 o sobrecomprado −5.'},
                 }
                 raw_scores = res.get('_raw_scores', {})
@@ -3714,6 +3592,7 @@ def main():
                     'riskReasons': res.get('Cap Reasons', ''),
                     'scoreFinal': final,
                     'sectorNormalized': res['Sector Normalized'] == 'Sí',
+                    'technicalWeight': sum(weights.get(k, 0) for k in ('tendencia', 'soportes', 'williams', 'volumen')) / total_weight,
                     'principles': principle_details,
                 }
             except Exception as e:
