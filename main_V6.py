@@ -1167,14 +1167,12 @@ def score_consistencia(beat_rate: float, weighted_cons: float, surprise_trend: s
     if worst_miss and worst_miss < -0.20: score -= 10
     return max(0, min(100, score))
 
-def score_valoracion(peg: float, forward_pe: float, fcf_yield: float, interest_coverage: float,
-                     debt_ebitda: float, fcf_growth: float, sector_cfg: dict) -> float:
+def score_valoracion(peg: float, forward_pe: float, fcf_yield: float,
+                     fcf_growth: float, sector_cfg: dict) -> float:
     score = 50.0
     peg = safe_float(peg)
     forward_pe = safe_float(forward_pe)
     fcf_yield = safe_float(fcf_yield)
-    interest_coverage = safe_float(interest_coverage)
-    debt_ebitda = safe_float(debt_ebitda, 999)
     fcf_growth = safe_float(fcf_growth)
     if peg and peg < 1.0: score += 15
     elif peg and peg < 1.5: score += 5
@@ -1185,14 +1183,29 @@ def score_valoracion(peg: float, forward_pe: float, fcf_yield: float, interest_c
     if fcf_yield and fcf_yield > min_fcf + 0.02: score += 15
     elif fcf_yield and fcf_yield > min_fcf: score += 5
     elif fcf_yield and fcf_yield < 0.01: score -= 10
-    if interest_coverage and interest_coverage > 5: score += 5
-    elif interest_coverage and interest_coverage < 1: score -= 10
-    max_debt = sector_cfg["thresholds"]["debt_ebitda_max"]
-    if debt_ebitda < max_debt * 0.5: score += 10
-    elif debt_ebitda > max_debt: score -= 15
     if fcf_growth and fcf_growth > 0.20: score += 10
     elif fcf_growth and fcf_growth < 0: score -= 5
     return max(0, min(100, score))
+
+def score_solvencia(interest_coverage, debt_ebitda, sector_cfg: dict):
+    """Diagnóstico independiente de solvencia; no forma parte del score ponderado."""
+    score = 50.0
+    has_input = False
+    coverage = safe_float(interest_coverage)
+    if coverage > 0:
+        has_input = True
+        if coverage > 5: score += 5
+        elif coverage < 1: score -= 10
+
+    debt_text = str(debt_ebitda or '').strip().upper()
+    debt = safe_float(debt_ebitda, -1)
+    max_debt = safe_float(sector_cfg.get('thresholds', {}).get('debt_ebitda_max'), 0)
+    if (not sector_cfg.get('ignore_ebitda') and debt_text not in ('', 'N/A', 'NONE')
+            and 0 <= debt < 999 and 0 < max_debt < 999):
+        has_input = True
+        if debt < max_debt * 0.5: score += 10
+        elif debt > max_debt: score -= 15
+    return max(0, min(100, score)) if has_input else None
 
 def score_soportes_pro(dist_support, dist_resistance,
                        atr_threshold=0.02,
@@ -3182,12 +3195,12 @@ def process_ticker(symbol: str) -> Tuple[str, Dict[str, Any], List[str]]:
             results['Beat Rate'], results['Weighted Consistency'],
             results['Surprise Trend'], results['Worst Miss']
         )
-        de_val = results['Debt/EBITDA']
-        de_num = safe_float(de_val, 999)
         scores['valoracion'] = score_valoracion(
             results['PEG'], results['Forward PE'],
-            results['FCF Yield'], results['Interest Coverage'],
-            de_num, results['FCF Growth YoY'], sector_cfg
+            results['FCF Yield'], results['FCF Growth YoY'], sector_cfg
+        )
+        results['Score_Solvencia'] = score_solvencia(
+            results.get('Interest Coverage'), results.get('Debt/EBITDA'), sector_cfg
         )
         scores['soportes'] = score_soportes_pro(
             results['Dist a Soporte %'],
@@ -3493,6 +3506,7 @@ def main():
         all_results = {key: [] for key in ranges.keys()}
         # Datos auxiliares de Firebase, no asociados a columnas de Google Sheets.
         all_results['_Score Explanation'] = []
+        all_results['_Score Solvencia'] = []
 
         ticker_results = {}
         # ─── LEER Cartera por TICKER (no por índice) para evitar desfase ───
@@ -3571,7 +3585,7 @@ def main():
                     'crecimiento': {'name': 'P2 Crecimiento', 'inputs': {'Crecimiento ingresos': res.get('Rev_Growth_YoY'), 'Margen bruto': res.get('Gross_Margin'), 'Margen operativo': res.get('Operating_Margin'), 'Momentum': res.get('Growth_Momentum')}, 'method': 'Parte de 50. Ingresos: >20% +25, >10% +15, >5% +5, negativo −15. Margen bruto >50% +10 o >30% +5; margen operativo >20% +10 o >10% +5; momentum acelerando +5 o desacelerando −5.'},
                     'tendencia': {'name': 'P3 Tendencia', 'inputs': {'Tendencia SMA 200': res.get('SMA_Trend'), 'ATR / precio': res.get('Volatility_ATR')}, 'method': 'Puntaje base por tendencia: alcista fuerte 95, alcista 80, lateral 50, bajista 30, bajista fuerte 15. ATR >5% resta 5.'},
                     'consistencia': {'name': 'P4 Consistencia', 'inputs': {'Tasa de beats': res.get('Beat Rate'), 'Consistencia ponderada': res.get('Weighted Consistency'), 'Tendencia de sorpresas': res.get('Surprise Trend'), 'Peor sorpresa': res.get('Worst Miss')}, 'method': 'Parte de 50. Beat rate >85% +25, >70% +15, >50% +5; si no, −10. Consistencia >1 +15, >0.5 +5, negativa −10; mejora +5, deterioro −5; peor sorpresa <−20% resta 10.'},
-                    'valoracion': {'name': 'P5 Valoración', 'inputs': {'PEG': res.get('PEG'), 'P/E forward': res.get('Forward PE'), 'FCF yield': res.get('FCF Yield'), 'Cobertura de intereses': res.get('Interest Coverage'), 'Deuda/EBITDA': res.get('Debt/EBITDA'), 'Crecimiento FCF': res.get('FCF Growth YoY'), 'Umbral FCF sectorial': get_sector_config(res.get('Sector', '')).get('thresholds', {}).get('fcf_yield_min'), 'Umbral deuda sectorial': get_sector_config(res.get('Sector', '')).get('thresholds', {}).get('debt_ebitda_max')}, 'method': 'Parte de 50. PEG <1 +15, <1.5 +5, >2.5 −10; P/E forward <15 +10, >30 −10. FCF yield sobre umbral sectorial +5 o +15 (si lo supera por 2 pp), <1% −10. Cobertura >5 +5, <1 −10; deuda/EBITDA <mitad del máximo sectorial +10, mayor al máximo −15. Crecimiento FCF >20% +10, negativo −5.'},
+                    'valoracion': {'name': 'P5 Valoración', 'inputs': {'PEG': res.get('PEG'), 'P/E forward': res.get('Forward PE'), 'FCF yield': res.get('FCF Yield'), 'Crecimiento FCF': res.get('FCF Growth YoY'), 'Umbral FCF sectorial': get_sector_config(res.get('Sector', '')).get('thresholds', {}).get('fcf_yield_min')}, 'method': 'Parte de 50. PEG <1 +15, <1.5 +5, >2.5 −10; P/E forward <15 +10, >30 −10. FCF yield sobre umbral sectorial +5 o +15 (si lo supera por 2 pp), <1% −10. Crecimiento FCF >20% +10, negativo −5. La deuda y la cobertura se muestran en el diagnóstico independiente de solvencia.'},
                     'soportes': {'name': 'P6 Soportes y resistencias', 'inputs': {'Distancia a soporte/resistencia': [res.get('Dist a Soporte %'), res.get('Dist a Resistencia %')], 'Niveles cercanos': [res.get('Soporte Cercano'), res.get('Resistencia Cercana')], 'Umbral ATR (1.5×ATR)': res.get('ATR Threshold %'), 'Pivotes': [res.get('PivotStrengthSupport'), res.get('PivotStrengthResist')], 'Recencia y toques': [res.get('RecencySupport'), res.get('RecencyResist'), res.get('NumTouchesSupport'), res.get('NumTouchesResist')], 'Fibonacci': res.get('FibProximity'), 'Diagnóstico no puntuado (volumen/tendencia)': [res.get('VolumeAtSupport'), res.get('VolumeAtResist'), res.get('TrendAlignment')]}, 'method': 'Parte de 50. Puntúa la proximidad una sola vez dentro de 2×umbral ATR (el umbral es 1.5×ATR), modifica por fuerza de pivote, recencia/toques y Fibonacci; topa el bonus de soporte en +35 y la penalización de resistencia en −30. Excluye confirmación general de tendencia y volumen, que se puntúan en P3/P8.'},
                     'williams': {'name': 'P7 Williams %R', 'inputs': {'Williams actual/diario/semanal': [res.get('Williams %R (Current)'), res.get('Williams %R (Daily)'), res.get('Williams %R (Weekly)')], 'Divergencia Williams/precio': [res.get('Williams Divergence'), res.get('Williams Div Strength')], 'Señal multi-timeframe Williams': [res.get('Williams Combined Signal'), res.get('Williams Combined Strength')], 'Williams hace 1 y 2 semanas': [res.get('Williams %R (1w ago)'), res.get('Williams %R (2w ago)')], 'Diagnóstico no puntuado (volumen/tendencia)': [res.get('Williams Signal Strength'), res.get('OBV Trend'), res.get('TrendAlignment')]}, 'method': 'Parte de 50. Williams actual <−90 suma 15, <−80 suma 12, <−70 suma 8; >−10 resta 15, >−20 resta 12, >−30 resta 8. Añade/resta por divergencia (hasta 25), señal combinada (12/20) y momentum semanal (5), con límite 0–100. La fuerza de señal con volumen, OBV y tendencia se conserva como diagnóstico pero no modifica P7; esos factores pertenecen a P8/P3.'},
                     'volumen': {'name': 'P8 Volumen', 'inputs': {'Ratio de volumen': res.get('Volume Ratio'), 'OBV': res.get('OBV Trend'), 'Divergencia precio/volumen': res.get('Price-Volume Div'), 'MFI': res.get('MFI Level')}, 'method': 'Parte de 50. Ratio >2 +10 o >1.5 +5; OBV acumulación +10 o distribución −10; divergencia alcista +10 o bajista −10; MFI sobrevendido +5 o sobrecomprado −5.'},
@@ -3594,6 +3608,7 @@ def main():
                     'sectorNormalized': res['Sector Normalized'] == 'Sí',
                     'technicalWeight': sum(weights.get(k, 0) for k in ('tendencia', 'soportes', 'williams', 'volumen')) / total_weight,
                     'principles': principle_details,
+                    'solvency': {'score': res.get('Score_Solvencia'), 'inputs': {'Cobertura de intereses': res.get('Interest Coverage'), 'Deuda/EBITDA': res.get('Debt/EBITDA')}, 'method': 'Diagnóstico independiente, no ponderado en el score final. Parte de 50; cobertura >5 suma 5 y <1 resta 10; deuda/EBITDA menor a la mitad del umbral sectorial suma 10 y mayor al umbral resta 15. Los límites de riesgo extremo siguen aplicándose al score final.', 'includedInFinalScore': False},
                 }
             except Exception as e:
                 logger.warning(f"{sym}: recompute post-norm falló: {e}")
@@ -3615,6 +3630,7 @@ def main():
             for key in ranges.keys():
                 all_results[key].append([sanitize_for_sheets(results.get(key, defaults.get(key)))])
             all_results['_Score Explanation'].append([results.get('_score_explanation')])
+            all_results['_Score Solvencia'].append([results.get('Score_Solvencia')])
 
         write_to_sheets(worksheet, all_results, symbols)
 
