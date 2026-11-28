@@ -48,7 +48,7 @@ QUALITY_INPUTS = {
     'P3': [('SMA 200', 'SMA_200', None), ('Tendencia SMA', 'SMA_Trend', 'N/A'), ('ATR', 'Volatility_ATR', 0)],
     'P4': [('Tasa de beats', 'Beat Rate', 0), ('Consistencia ponderada', 'Weighted Consistency', None), ('Tendencia de sorpresas', 'Surprise Trend', 'N/A'), ('Peor sorpresa', 'Worst Miss', 0)],
     'P5': [('PEG', 'PEG', 'N/A'), ('P/E forward', 'Forward PE', 'N/A'), ('FCF yield', 'FCF Yield', 0), ('Cobertura de intereses', 'Interest Coverage', 0), ('Deuda/EBITDA', 'Debt/EBITDA', 'N/A'), ('Crecimiento FCF', 'FCF Growth YoY', 0)],
-    'P6': [('Posición S/R', 'Posición S/R', 'N/A'), ('Distancia a soporte', 'Dist a Soporte %', 0), ('Distancia a resistencia', 'Dist a Resistencia %', 0)],
+    'P6': [('Distancia a soporte', 'Dist a Soporte %', 0), ('Distancia a resistencia', 'Dist a Resistencia %', 0), ('Nivel de soporte cercano', 'Soporte Cercano', 0), ('Nivel de resistencia cercano', 'Resistencia Cercana', 0), ('Umbral ATR', 'ATR Threshold %', 0)],
     'P7': [('Williams %R actual', 'Williams %R (Current)', 0), ('Williams %R diario', 'Williams %R (Daily)', 0), ('Williams %R semanal', 'Williams %R (Weekly)', 0), ('Señal combinada', 'Williams Combined Signal', 'NEUTRAL')],
     'P8': [('Ratio de volumen', 'Volume Ratio', 1), ('Tendencia OBV', 'OBV Trend', 'N/A'), ('Divergencia precio/volumen', 'Price-Volume Div', 'N/A'), ('Nivel MFI', 'MFI Level', 'N/A')],
 }
